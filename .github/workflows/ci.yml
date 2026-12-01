@@ -20,5 +20,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: npx tsc --noEmit
+      - run: npm run typecheck
+      - run: npm run build
+      - run: test -x dist/index.js
       - run: npm test
+      - run: npm pack --dry-run

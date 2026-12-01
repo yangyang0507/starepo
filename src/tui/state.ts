@@ -53,7 +53,19 @@ export function initialState(all: Repo[]): BrowseState {
   };
 }
 
-const haystacks = new WeakMap<Repo, { name: string; fullName: string; text: string }>();
+const haystacks = new WeakMap<Repo, { name: string; fullName: string; text: string; language: string; topics: Set<string> }>();
+
+function parseRepoTopics(topics: string): Set<string> {
+  try {
+    const parsed = JSON.parse(topics) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((t): t is string => typeof t === 'string').map((t) => t.trim().toLowerCase()).filter(Boolean));
+    }
+  } catch {
+    // fall through
+  }
+  return new Set(topics.toLowerCase().split(/\s+/).filter(Boolean));
+}
 
 function haystack(repo: Repo) {
   let entry = haystacks.get(repo);
@@ -62,29 +74,77 @@ function haystack(repo: Repo) {
       name: repo.name.toLowerCase(),
       fullName: repo.full_name.toLowerCase(),
       text: [repo.description, repo.topics_text ?? repo.topics, repo.language].join(' ').toLowerCase(),
+      language: repo.language.toLowerCase(),
+      topics: parseRepoTopics(repo.topics),
     };
     haystacks.set(repo, entry);
   }
   return entry;
 }
 
+export interface ParsedBrowseQuery {
+  text: string;
+  language?: string;
+  topic?: string;
+}
+
 /**
- * Instant, as-you-type filter: every term must appear somewhere; hits in the
- * repo name rank above hits in the owner, which rank above the description.
+ * Splits inline filter tokens (`lang:rust`, `topic:cli`) out of the browse
+ * query so both instant keyword filtering and semantic search honor them.
+ */
+export function parseBrowseQuery(raw: string): ParsedBrowseQuery {
+  const words: string[] = [];
+  let language: string | undefined;
+  let topic: string | undefined;
+
+  for (const token of raw.trim().split(/\s+/).filter(Boolean)) {
+    const langMatch = /^(?:lang|language):(.+)$/i.exec(token);
+    if (langMatch) {
+      language = langMatch[1].trim();
+      continue;
+    }
+    const topicMatch = /^topic:(.+)$/i.exec(token);
+    if (topicMatch) {
+      topic = topicMatch[1].trim();
+      continue;
+    }
+    words.push(token);
+  }
+
+  return { text: words.join(' '), language, topic };
+}
+
+/**
+ * Instant, as-you-type filter: applies inline `lang:`/`topic:` filters, then
+ * requires every remaining term to appear somewhere; hits in the repo name
+ * rank above hits in the owner, which rank above the description.
  * Ties keep the input order.
  */
 export function keywordFilter(repos: Repo[], query: string): Repo[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return repos;
+  const { text, language, topic } = parseBrowseQuery(query);
+  const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const langNeedle = language?.toLowerCase();
+  const topicNeedle = topic?.toLowerCase();
+
+  if (terms.length === 0 && !langNeedle && !topicNeedle) return repos;
+
   const scored: Array<{ repo: Repo; score: number }> = [];
   for (const repo of repos) {
-    const { name, fullName, text } = haystack(repo);
+    const entry = haystack(repo);
+    if (langNeedle && entry.language !== langNeedle) continue;
+    if (topicNeedle && !entry.topics.has(topicNeedle)) continue;
+
+    if (terms.length === 0) {
+      scored.push({ repo, score: 1 });
+      continue;
+    }
+
     let score = 0;
     for (const term of terms) {
-      if (name.startsWith(term)) score += 4;
-      else if (name.includes(term)) score += 3;
-      else if (fullName.includes(term)) score += 2;
-      else if (text.includes(term)) score += 1;
+      if (entry.name.startsWith(term)) score += 4;
+      else if (entry.name.includes(term)) score += 3;
+      else if (entry.fullName.includes(term)) score += 2;
+      else if (entry.text.includes(term)) score += 1;
       else {
         score = -1;
         break;

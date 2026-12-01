@@ -216,6 +216,7 @@ export async function generateAndStoreEmbeddings(
     updateEmbeddingsBatch,
     setHasEmbeddings,
     getTable,
+    optimizeTable,
   } = await import('./storage.js');
   const status = await getEmbeddingStatus();
   const repos = force ? await getReposForEmbedding() : await getReposWithoutEmbedding();
@@ -269,6 +270,7 @@ export async function generateAndStoreEmbeddings(
     await flush(false);
   }
   await flush(true);
+  await optimizeTable?.();
   setHasEmbeddings(true);
   let metadataUpdated = false;
   const shouldUpdateMetadata = force || status.metadataStatus !== 'outdated';

@@ -1,20 +1,27 @@
-import { existsSync, readdirSync } from 'fs';
-import { getDBPath, getMeta, getToken } from '../lib/config.js';
+import { existsSync, readdirSync, statSync } from 'fs';
+import { join } from 'path';
+import { getDataDir, getDBPath, getMeta, getToken } from '../lib/config.js';
 import {
   EMBEDDING_MODEL,
   EMBEDDING_VERSION,
-  getEmbeddingStatus,
+  isEmbeddingModelCached,
   type EmbeddingMetadataStatus,
 } from '../lib/embeddings.js';
-import { getStats } from '../lib/storage.js';
 import { staleSyncHint } from '../lib/format.js';
-import { formatBar, formatRelativeTime, style } from '../lib/term.js';
+import { formatBar, formatBytes, formatRelativeTime, style } from '../lib/term.js';
 import { VERSION } from '../lib/version.js';
 
 export interface StatusDatabase {
   path: string;
   ok: boolean;
+  sizeBytes: number;
   error?: string;
+}
+
+export interface StatusModelCache {
+  cached: boolean;
+  path: string;
+  sizeBytes: number;
 }
 
 export interface StatusEmbeddings {
@@ -31,10 +38,33 @@ export interface StatusReport {
   node: string;
   authenticated: boolean;
   database: StatusDatabase;
+  modelCache: StatusModelCache;
   schemaVersion: string | null;
   stars: number | null;
   lastSync: string | null;
   embeddings: StatusEmbeddings | null;
+}
+
+function dirSizeBytes(dir: string): number {
+  if (!existsSync(dir)) return 0;
+  let total = 0;
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        total += dirSizeBytes(fullPath);
+      } else if (entry.isFile()) {
+        try {
+          total += statSync(fullPath).size;
+        } catch {
+          // Ignore files removed concurrently
+        }
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return total;
 }
 
 function hasLocalDatabase(dbPath: string): boolean {
@@ -67,11 +97,14 @@ function embeddingsFromMeta(): StatusEmbeddings {
 
 export async function collectStatus(): Promise<StatusReport> {
   const databasePath = getDBPath();
+  const modelPath = join(getDataDir(), 'models');
+  const modelCached = isEmbeddingModelCached();
   const report: StatusReport = {
     version: VERSION,
     node: process.version,
     authenticated: getToken() !== null,
-    database: { path: databasePath, ok: true },
+    database: { path: databasePath, ok: true, sizeBytes: dirSizeBytes(databasePath) },
+    modelCache: { cached: modelCached, path: modelPath, sizeBytes: dirSizeBytes(modelPath) },
     schemaVersion: getMeta('schema_version'),
     stars: 0,
     lastSync: getMeta('last_sync'),
@@ -83,6 +116,10 @@ export async function collectStatus(): Promise<StatusReport> {
   }
 
   try {
+    const [{ getStats }, { getEmbeddingStatus }] = await Promise.all([
+      import('../lib/storage.js'),
+      import('../lib/embeddings.js'),
+    ]);
     const [{ count, lastSync }, embeddingStatus] = await Promise.all([
       getStats(),
       getEmbeddingStatus(),
@@ -123,11 +160,14 @@ export function formatStatus(report: StatusReport, now = Date.now()): string {
   const field = (label: string, value: string) => `${style.gray(label.padEnd(LABEL_WIDTH))}${value}`;
   const detail = (text: string) => `${' '.repeat(LABEL_WIDTH)}${text}`;
 
+  const dbSize = report.database.sizeBytes > 0
+    ? ` ${style.gray(`(${formatBytes(report.database.sizeBytes)})`)}`
+    : '';
   const lines = [
     `${style.bold(`starepo ${report.version}`)} ${style.gray(`(Node ${report.node})`)}`,
     '',
     field('Auth', report.authenticated ? style.green('yes') : style.yellow('no (run `starepo auth`)')),
-    field('Database', report.database.path),
+    field('Database', `${report.database.path}${dbSize}`),
   ];
   if (!report.database.ok) lines.push(detail(style.red(`error: ${report.database.error}`)));
 
@@ -146,7 +186,10 @@ export function formatStatus(report: StatusReport, now = Date.now()): string {
     lines.push(field('Embeddings', `${coverage}${embedded}/${total} ready ${missingLabel}`));
     const modelLabel = model && version ? `${model}@${version}` : 'none';
     const statusLabel = status === 'current' ? style.green(status) : status === 'outdated' ? style.yellow(status) : status;
-    lines.push(field('Model', `${modelLabel} (${statusLabel})`));
+    const cacheLabel = report.modelCache.cached
+      ? style.gray(` · cached (${formatBytes(report.modelCache.sizeBytes)})`)
+      : style.gray(' · not downloaded');
+    lines.push(field('Model', `${modelLabel} (${statusLabel})${cacheLabel}`));
     if (status === 'outdated') {
       lines.push(detail(style.gray(`run \`starepo embed --force\` to rebuild with ${EMBEDDING_MODEL}@${EMBEDDING_VERSION}`)));
     }

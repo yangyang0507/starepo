@@ -203,6 +203,28 @@ describe('runList', () => {
     expect(logs.join('\n')).toContain('Topics:      #cli #typescript');
   });
 
+  it('prints repository info as JSON without vector when --json is set', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((message?: string) => {
+      logs.push(String(message ?? ''));
+    });
+    vi.doMock('../src/lib/storage.js', () => ({
+      listRepos: vi.fn(),
+      getStats: vi.fn(),
+      getRepoByName: vi.fn().mockResolvedValue({ ...repo, vector: [0.1, 0.2] }),
+    }));
+    vi.doMock('../src/lib/search.js', () => ({
+      hybridSearch: vi.fn(),
+    }));
+
+    const { runInfo } = await import('../src/commands/list.js');
+    await runInfo('user/repo', { json: true });
+
+    const parsed = JSON.parse(logs.join('\n')) as Record<string, unknown>;
+    expect(parsed.full_name).toBe('user/repo');
+    expect(parsed).not.toHaveProperty('vector');
+  });
+
   it('accepts GitHub URLs and resolves case-insensitive names', async () => {
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((message?: string) => {

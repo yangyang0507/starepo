@@ -86,7 +86,7 @@ npx starepo list --sort starred --order asc  # oldest starred first
 
 ```bash
 npx starepo info facebook/react
-npx starepo info vercel/next.js
+npx starepo info vercel/next.js --json
 ```
 
 ## Sync & Embed

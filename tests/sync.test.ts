@@ -116,7 +116,7 @@ describe('runSync: full sync cleanup', () => {
     const { runSync } = await import('../src/commands/sync.js');
     await runSync({ noEmbeddings: true });
 
-    const found = await getRepoByName('keep/repo');
+    const found = await getRepoByName('keep/repo', { includeVector: true });
     const vector = Array.isArray(found!.vector)
       ? found!.vector
       : Array.from(found!.vector as unknown as ArrayLike<number>);
@@ -196,7 +196,7 @@ describe('runSync: full sync cleanup', () => {
     expect(getMeta('last_sync')).not.toBe('2026-01-01T00:00:00.000Z');
   });
 
-  it('does not update last_sync when incremental sync finds no new stars', async () => {
+  it('updates last_sync even when incremental sync finds no new stars', async () => {
     const logs: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       logs.push(String(chunk));
@@ -221,7 +221,7 @@ describe('runSync: full sync cleanup', () => {
     await runSync({ incremental: true, noEmbeddings: true });
 
     expect(logs.join('\n')).toContain('No new stars found.');
-    expect(getMeta('last_sync')).toBe('2026-01-01T00:00:00.000Z');
+    expect(getMeta('last_sync')).not.toBe('2026-01-01T00:00:00.000Z');
   });
 
   it('default sync reconciles the full starred list even when last_sync exists', async () => {

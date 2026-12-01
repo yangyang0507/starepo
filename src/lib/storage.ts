@@ -283,13 +283,20 @@ async function ensureFTSIndex(table: lancedb.Table): Promise<void> {
   if (_ftsIndexReady) return;
 
   try {
-    // LanceDB 0.38+ creates one FTS index per column and treats duplicate
-    // creation as a no-op, so no "already exists" detection is needed.
-    await createFTSIndex(table);
+    // Only create missing FTS indexes; `replace: false` avoids rebuilding
+    // existing indexes and creating new table versions on every CLI search.
+    await createFTSIndex(table, { replace: false });
     _ftsIndexReady = true;
   } catch {
     // Transient failures leave the flag unset so the next search retries;
     // FTS search falls back to filter-based search until the index is ready.
+  }
+}
+
+export async function optimizeTable(): Promise<void> {
+  const table = await getTable();
+  if (typeof table.optimize === 'function') {
+    await table.optimize({ cleanupOlderThan: new Date() });
   }
 }
 
@@ -552,6 +559,15 @@ function repoMetadataDiffers(incoming: RepoInput, existing: RepoMetadataSnapshot
   );
 }
 
+function repoEmbeddingTextDiffers(incoming: RepoInput, existing: RepoMetadataSnapshot): boolean {
+  return (
+    incoming.name !== existing.name ||
+    incoming.description !== existing.description ||
+    incoming.language !== existing.language ||
+    JSON.stringify(incoming.topics) !== existing.topics
+  );
+}
+
 async function getMetadataSnapshots(fullNames: string[]): Promise<Map<string, RepoMetadataSnapshot>> {
   const snapshots = new Map<string, RepoMetadataSnapshot>();
   if (fullNames.length === 0) return snapshots;
@@ -568,8 +584,8 @@ async function getMetadataSnapshots(fullNames: string[]): Promise<Map<string, Re
   return snapshots;
 }
 
-export async function upsertRepos(repos: RepoInput[]): Promise<void> {
-  if (repos.length === 0) return;
+export async function upsertRepos(repos: RepoInput[]): Promise<number> {
+  if (repos.length === 0) return 0;
   const table = await getTable();
   const wasEmpty = await table.countRows() === 0;
 
@@ -582,8 +598,22 @@ export async function upsertRepos(repos: RepoInput[]): Promise<void> {
     return !existing || repoMetadataDiffers(repo, existing);
   });
 
-  const reposWithoutVector = changed.filter((repo) => repo.vector === undefined).map((repo) => repo.full_name);
-  const existingVectors = wasEmpty ? new Map<string, number[]>() : await getExistingVectors(reposWithoutVector);
+  // Preserve stored embeddings only when semantic fields (name, description,
+  // language, topics) did not change; otherwise invalidate so sync/embed
+  // regenerates vectors for the updated text.
+  let invalidatedExisting = false;
+  const reposPreservingVector: string[] = [];
+  for (const repo of changed) {
+    if (repo.vector !== undefined) continue;
+    const existing = snapshots.get(repo.full_name);
+    if (!existing) continue;
+    if (repoEmbeddingTextDiffers(repo, existing)) {
+      invalidatedExisting = true;
+    } else {
+      reposPreservingVector.push(repo.full_name);
+    }
+  }
+  const existingVectors = wasEmpty ? new Map<string, Float32Array>() : await getExistingVectors(reposPreservingVector);
   const rows = changed.map((repo) => {
     const vector = repo.vector ?? existingVectors.get(repo.full_name);
     return toRow({
@@ -600,7 +630,13 @@ export async function upsertRepos(repos: RepoInput[]): Promise<void> {
     setHasEmbeddings(true);
   } else if (wasEmpty) {
     setHasEmbeddings(false);
+  } else if (invalidatedExisting) {
+    const total = await table.countRows();
+    const missing = await countReposWithoutEmbedding();
+    setHasEmbeddings(missing < total);
   }
+
+  return rows.length;
 }
 
 export async function updateEmbedding(fullName: string, vector: number[] | Float32Array): Promise<void> {
@@ -630,7 +666,7 @@ export async function updateEmbeddingsBatch(
     const where = buildFullNameWhereClause(chunkNames);
     if (!where) continue;
 
-    const existing = normalizeRepos(await queryWhereToArray<Repo>(table, where));
+    const existing = normalizeRepos(await querySelectToArray<Repo>(table, [...SEARCH_RESULT_COLUMNS], where));
     const rows = existing
       .filter((repo) => vectorMap.has(repo.full_name))
       .map((repo) => repoRecordToRow({
@@ -647,7 +683,11 @@ export async function updateEmbeddingsBatch(
   setHasEmbeddings(true);
 }
 
-export async function searchVector(vector: number[], limit = 20, filters: RepoQueryFilters = {}): Promise<Repo[]> {
+export async function searchVector(
+  vector: number[],
+  limit = 20,
+  filters: RepoQueryFilters & { maxDistance?: number } = {},
+): Promise<Repo[]> {
   const table = await getTable();
   // Rows without a generated embedding hold an all-zero placeholder vector;
   // exclude them so partial-coverage databases never return placeholder hits.
@@ -656,8 +696,11 @@ export async function searchVector(vector: number[], limit = 20, filters: RepoQu
   if (filterWhere) conditions.push(filterWhere);
   const results = await vectorSearchQuery(
     table, vector, [...SEARCH_RESULT_COLUMNS, '_distance'], conditions.join(' AND '), limit,
-  );
-  return normalizeRepos(results);
+  ) as Array<Repo & { _distance?: number }>;
+  const filtered = filters.maxDistance !== undefined
+    ? results.filter((row) => row._distance === undefined || row._distance <= filters.maxDistance!)
+    : results;
+  return normalizeRepos(filtered);
 }
 
 export async function searchFTS(query: string, limit = 20, filters: RepoQueryFilters = {}): Promise<Repo[]> {
@@ -675,7 +718,7 @@ export async function searchFTS(query: string, limit = 20, filters: RepoQueryFil
     }
     const pattern = query.toLowerCase();
     const where = buildRepoWhereClause(filters);
-    let fallbackQuery = table.query();
+    let fallbackQuery = table.query().select([...SEARCH_RESULT_COLUMNS]);
     if (where) fallbackQuery = fallbackQuery.where(where);
     const results = normalizeRepos(await queryToArray<Repo>(fallbackQuery));
     return results
@@ -701,7 +744,7 @@ export async function listRepos(options: {
   const { language, topic, starredAfter, starredBefore, limit } = options;
   const table = await getTable();
 
-  let q = table.query();
+  let q = table.query().select([...SEARCH_RESULT_COLUMNS]);
   const where = buildRepoWhereClause({ language, topic, starredAfter, starredBefore });
   if (where) q = q.where(where);
   if (limit !== undefined) q = q.limit(limit);
@@ -740,10 +783,15 @@ export async function deleteReposMissingFromFullNames(fullNames: string[]): Prom
   return staleNames.length;
 }
 
-export async function getRepoByName(fullName: string): Promise<Repo | null> {
+export async function getRepoByName(
+  fullName: string,
+  options: { includeVector?: boolean } = {},
+): Promise<Repo | null> {
   const table = await getTable();
   const escaped = escapeSqlString(fullName);
-  const results = await queryToArray<Repo>(table.query().where(`full_name = '${escaped}'`).limit(1));
+  let q = table.query();
+  if (!options.includeVector) q = q.select([...SEARCH_RESULT_COLUMNS]);
+  const results = await queryToArray<Repo>(q.where(`full_name = '${escaped}'`).limit(1));
   return results[0] ? normalizeRepo(results[0]) : null;
 }
 

@@ -8,7 +8,7 @@ import { Repo } from './storage.js';
 
 // topics_text holds the normalized space-joined topics; indexing it instead of
 // the raw JSON `topics` string keeps the tokenizer free of quotes and brackets.
-const FTS_COLUMNS = ['name', 'full_name', 'description', 'topics_text', 'language'] as const;
+export const FTS_COLUMNS = ['name', 'full_name', 'description', 'topics_text', 'language'] as const;
 
 export async function mergeInsert(
   table: lancedb.Table,
@@ -34,11 +34,19 @@ export async function deleteRows(table: lancedb.Table, where: string): Promise<v
   await table.delete(where);
 }
 
-export async function createFTSIndex(table: lancedb.Table): Promise<void> {
-  // LanceDB 0.38+ creates one FTS index per column; duplicate creation is a
-  // no-op, so this is safe to call on databases that already have indexes.
+export async function createFTSIndex(
+  table: lancedb.Table,
+  options: { replace?: boolean } = {},
+): Promise<void> {
+  const { replace = false } = options;
+  let existingColumns = new Set<string>();
+  if (!replace && typeof table.listIndices === 'function') {
+    const indices = await table.listIndices();
+    existingColumns = new Set(indices.flatMap((idx) => idx.columns));
+  }
   for (const column of FTS_COLUMNS) {
-    await table.createIndex(column, { config: lancedb.Index.fts() });
+    if (!replace && existingColumns.has(column)) continue;
+    await table.createIndex(column, { config: lancedb.Index.fts(), replace });
   }
 }
 

@@ -4,11 +4,13 @@ import { hybridSearch } from '../lib/search.js';
 import { getMeta } from '../lib/config.js';
 import { hasAnyEmbeddings, listRepos } from '../lib/storage.js';
 import { copyToClipboard, openUrl } from '../lib/system.js';
+import { SPINNER_FRAMES } from '../lib/term.js';
 import { openScreen } from '../tui/screen.js';
 import {
   applySemanticResults,
   handleKey,
   initialState,
+  parseBrowseQuery,
   scrollIntoView,
   setQuery,
   type BrowseState,
@@ -19,7 +21,6 @@ import { listHeight, renderFrame } from '../tui/view.js';
 const SEMANTIC_DELAY_MS = 250;
 const SEMANTIC_LIMIT = 50;
 const MESSAGE_MS = 2500;
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 export async function runBrowse(initialQuery = ''): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -30,14 +31,16 @@ export async function runBrowse(initialQuery = ''): Promise<void> {
   if (all.length === 0) {
     throw new Error('No stars synced yet. Run `starepo sync` to fetch them, or `starepo --help` for all commands.');
   }
-  const semanticAvailable = isEmbeddingModelCached() && await hasAnyEmbeddings(all.length);
+  let semanticAvailable = isEmbeddingModelCached() && await hasAnyEmbeddings(all.length);
 
   let state: BrowseState = setQuery(initialState(all), initialQuery);
   let modelLoading = semanticAvailable;
+  let closed = false;
   let spin = 0;
   const screen = openScreen();
 
   const draw = () => {
+    if (closed) return;
     state = scrollIntoView(state, listHeight(screen.width, screen.height));
     screen.render(renderFrame(state, {
       width: screen.width,
@@ -52,16 +55,18 @@ export async function runBrowse(initialQuery = ''): Promise<void> {
     let searchTimer: NodeJS.Timeout | undefined;
     let messageTimer: NodeJS.Timeout | undefined;
     const spinner = setInterval(() => {
-      if (!state.searching && !modelLoading) return;
+      if (closed || (!state.searching && !modelLoading)) return;
       spin++;
       draw();
     }, 80);
 
     const flash = (message: string, ms = MESSAGE_MS) => {
+      if (closed) return;
       state = { ...state, message };
       draw();
       clearTimeout(messageTimer);
       messageTimer = setTimeout(() => {
+        if (closed) return;
         state = { ...state, message: null };
         draw();
       }, ms);
@@ -69,21 +74,33 @@ export async function runBrowse(initialQuery = ''): Promise<void> {
 
     const scheduleSearch = () => {
       clearTimeout(searchTimer);
-      if (!semanticAvailable || !state.query.trim()) return;
+      const parsed = parseBrowseQuery(state.query);
+      if (!semanticAvailable || !parsed.text) return;
       searchTimer = setTimeout(async () => {
+        if (closed) return;
         const query = state.query;
+        const { text, language, topic } = parseBrowseQuery(query);
+        if (!text) return;
         state = { ...state, searching: true };
         draw();
         try {
-          state = applySemanticResults(state, query, await hybridSearch(query, SEMANTIC_LIMIT));
+          const results = await hybridSearch(text, SEMANTIC_LIMIT, { language, topic });
+          if (closed) return;
+          state = applySemanticResults(state, query, results);
           draw();
         } catch {
-          if (query === state.query) flash('Semantic search failed; showing keyword matches');
+          if (closed) return;
+          if (query === state.query) {
+            state = { ...state, searching: false };
+            flash('Semantic search failed; showing keyword matches');
+          }
         }
       }, SEMANTIC_DELAY_MS);
     };
 
     const finish = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(spinner);
       clearTimeout(searchTimer);
       clearTimeout(messageTimer);
@@ -127,7 +144,10 @@ export async function runBrowse(initialQuery = ''): Promise<void> {
     if (semanticAvailable) {
       // Load the model up front so the first semantic search doesn't stall.
       generateEmbedding('warm up')
-        .catch(() => flash('Embedding model failed to load; keyword search only'))
+        .catch(() => {
+          semanticAvailable = false;
+          flash('Embedding model failed to load; keyword search only');
+        })
         .finally(() => {
           modelLoading = false;
           draw();

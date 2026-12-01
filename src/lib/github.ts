@@ -3,25 +3,58 @@ import { createOAuthDeviceAuth } from '@octokit/auth-oauth-device';
 import { RepoInput } from './storage.js';
 import { createInterface } from 'readline';
 import { copyToClipboard, openUrl } from './system.js';
-import { note, Spinner, style } from './term.js';
+import { note, Spinner, style, warn } from './term.js';
 
 // GitHub OAuth App client ID for device flow (public, non-secret)
 const GITHUB_CLIENT_ID = 'Ov23liAWejDY5000tT9s';
+const MAX_RATE_LIMIT_RETRIES = 2;
+const MAX_RETRY_WAIT_SECONDS = 60;
+const FETCH_CONCURRENCY = 5;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getRateLimitWaitSeconds(err: unknown): number | null {
+  if (!isRecord(err)) return null;
+  const status = err.status;
+  if (status !== 403 && status !== 429) return null;
+  const response = isRecord(err.response) ? err.response : null;
+  const headers = response && isRecord(response.headers) ? response.headers : null;
+  if (!headers) return null;
+
+  const retryAfter = headers['retry-after'];
+  if (retryAfter !== undefined) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(secs, MAX_RETRY_WAIT_SECONDS);
+  }
+
+  if (String(headers['x-ratelimit-remaining']) === '0') {
+    const reset = Number(headers['x-ratelimit-reset']);
+    if (Number.isFinite(reset)) {
+      const waitSec = Math.max(1, Math.ceil(reset - Date.now() / 1000));
+      return Math.min(waitSec, MAX_RETRY_WAIT_SECONDS);
+    }
+  }
+
+  return null;
+}
 
 export function createOctokit(token: string): Octokit {
-  return new Octokit({
-    auth: token,
-    throttle: {
-      onRateLimit: (retryAfter: number, options: { method: string; url: string }, _octokit: Octokit, retryCount: number) => {
-        console.warn(`Rate limit hit for ${options.method} ${options.url}. Waiting ${retryAfter}s...`);
-        return retryCount < 2;
-      },
-      onSecondaryRateLimit: (_retryAfter: number, options: { method: string; url: string }) => {
-        console.warn(`Secondary rate limit for ${options.method} ${options.url}`);
-        return false;
-      },
-    },
+  const octokit = new Octokit({ auth: token });
+  octokit.hook.wrap('request', async (request, options) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await request(options);
+      } catch (err) {
+        const waitSec = attempt < MAX_RATE_LIMIT_RETRIES ? getRateLimitWaitSeconds(err) : null;
+        if (waitSec === null) throw err;
+        warn(`GitHub rate limit hit for ${options.method} ${options.url}. Waiting ${waitSec}s…`);
+        await sleep(waitSec * 1000);
+      }
+    }
   });
+  return octokit;
 }
 
 export interface DeviceFlowResult {
@@ -182,34 +215,92 @@ function lastPageFromLink(link: string | undefined): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function dedupByFullName(repos: RepoInput[]): RepoInput[] {
+  const seen = new Set<string>();
+  return repos.filter((repo) => {
+    if (seen.has(repo.full_name)) return false;
+    seen.add(repo.full_name);
+    return true;
+  });
+}
+
 /**
  * `onPage` receives a running count and the expected total: an upper bound
  * taken from the first page's `rel="last"` link, made exact on the last page.
+ * When the first page advertises a last page, remaining pages are fetched with
+ * bounded concurrency to speed up large star collections.
  */
 export async function fetchAllStars(
   octokit: Octokit,
   onPage?: (count: number, total?: number) => void
 ): Promise<RepoInput[]> {
-  const results: RepoInput[] = [];
-  let total: number | undefined;
+  const headers = { Accept: 'application/vnd.github.star+json' };
+  const fetchPage = (page: number) =>
+    octokit.activity.listReposStarredByAuthenticatedUser({
+      per_page: STARS_PER_PAGE,
+      page,
+      headers,
+    });
 
-  for await (const response of octokit.paginate.iterator(
-    octokit.activity.listReposStarredByAuthenticatedUser,
-    { per_page: STARS_PER_PAGE, headers: { Accept: 'application/vnd.github.star+json' } }
-  )) {
-    const items = starredResponseItems(response.data);
-    results.push(...items.map(mapToRepoInput));
-    const link: string | undefined = response.headers?.link;
-    if (!link?.includes('rel="next"')) {
-      total = results.length;
-    } else {
-      const lastPage = lastPageFromLink(link);
-      total ??= lastPage === undefined ? undefined : lastPage * STARS_PER_PAGE;
-    }
-    onPage?.(results.length, total);
+  const first = await fetchPage(1);
+  const firstItems = starredResponseItems(first.data).map(mapToRepoInput);
+  const firstLink: string | undefined = first.headers?.link;
+
+  if (!firstLink?.includes('rel="next"')) {
+    onPage?.(firstItems.length, firstItems.length);
+    return firstItems;
   }
 
-  return results;
+  const lastPage = lastPageFromLink(firstLink);
+  if (lastPage === undefined || lastPage <= 1) {
+    // Fallback to sequential pagination if GitHub omits rel="last".
+    const results: RepoInput[] = [...firstItems];
+    let total: number | undefined;
+    onPage?.(results.length, total);
+
+    for (let page = 2; ; page++) {
+      const response = await fetchPage(page);
+      const items = starredResponseItems(response.data).map(mapToRepoInput);
+      results.push(...items);
+      const link: string | undefined = response.headers?.link;
+      if (!link?.includes('rel="next"')) {
+        total = results.length;
+        onPage?.(results.length, total);
+        break;
+      }
+      onPage?.(results.length, total);
+    }
+
+    return dedupByFullName(results);
+  }
+
+  const estimatedTotal = lastPage * STARS_PER_PAGE;
+  const pages: RepoInput[][] = new Array(lastPage);
+  pages[0] = firstItems;
+  let fetchedCount = firstItems.length;
+  onPage?.(fetchedCount, estimatedTotal);
+
+  let nextPage = 2;
+  let completedPages = 1;
+  const workerCount = Math.min(FETCH_CONCURRENCY, lastPage - 1);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const page = nextPage++;
+        if (page > lastPage) return;
+        const response = await fetchPage(page);
+        const items = starredResponseItems(response.data).map(mapToRepoInput);
+        pages[page - 1] = items;
+        fetchedCount += items.length;
+        completedPages++;
+        const isDone = completedPages === lastPage;
+        onPage?.(fetchedCount, isDone ? fetchedCount : estimatedTotal);
+      }
+    }),
+  );
+
+  return dedupByFullName(pages.flat());
 }
 
 export async function fetchStarsSince(

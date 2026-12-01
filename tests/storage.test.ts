@@ -73,7 +73,7 @@ describe('storage: upsertRepos / getRepoByName', () => {
 
     await upsertRepos([{ ...repo, stars_count: 999 }]);
 
-    const found = await getRepoByName('alice/hello');
+    const found = await getRepoByName('alice/hello', { includeVector: true });
     const vector = Array.isArray(found!.vector)
       ? found!.vector
       : Array.from(found!.vector as unknown as ArrayLike<number>);
@@ -82,6 +82,32 @@ describe('storage: upsertRepos / getRepoByName', () => {
     expect(found!.has_embedding).toBe(true);
     expect(vector[0]).toBeCloseTo(0.1);
     expect(vector.every(v => v === 0)).toBe(false);
+  });
+
+  it('invalidates stored embeddings when semantic text fields change during upsert', async () => {
+    const { upsertRepos, updateEmbedding, getRepoByName, getReposWithoutEmbedding } = await import('../src/lib/storage.js');
+    const repo = makeRepo({ full_name: 'alice/hello', description: 'Original description', topics: ['old'] });
+    await upsertRepos([repo]);
+    await updateEmbedding('alice/hello', new Array(1024).fill(0.1));
+
+    await upsertRepos([{ ...repo, description: 'Completely rewritten description' }]);
+
+    const found = await getRepoByName('alice/hello', { includeVector: true });
+    expect(found!.description).toBe('Completely rewritten description');
+    expect(found!.has_embedding).toBe(false);
+    const missing = await getReposWithoutEmbedding();
+    expect(missing.map((r) => r.full_name)).toEqual(['alice/hello']);
+  });
+
+  it('omits vector column from default getRepoByName and listRepos reads', async () => {
+    const { upsertRepos, updateEmbedding, getRepoByName, listRepos } = await import('../src/lib/storage.js');
+    await upsertRepos([makeRepo({ full_name: 'alice/lean' })]);
+    await updateEmbedding('alice/lean', new Array(1024).fill(0.1));
+
+    const single = await getRepoByName('alice/lean');
+    const listed = await listRepos();
+    expect(single!.vector).toBeUndefined();
+    expect(listed[0].vector).toBeUndefined();
   });
 
   it('rejects vectors with the wrong embedding dimension during upsert', async () => {
@@ -331,7 +357,7 @@ describe('storage: searchVector', () => {
 
     await updateEmbeddingsBatch([{ fullName: 'a/embedded', vector }]);
 
-    const found = await getRepoByName('a/embedded');
+    const found = await getRepoByName('a/embedded', { includeVector: true });
     const stored = Array.isArray(found!.vector)
       ? found!.vector
       : Array.from(found!.vector as unknown as ArrayLike<number>);
@@ -476,6 +502,64 @@ describe('storage: FTS index initialization', () => {
     expect(search).toHaveBeenCalledTimes(2);
   });
 
+  it('skips creating FTS indexes for columns already listed by listIndices', async () => {
+    vi.resetModules();
+
+    vi.doMock('apache-arrow', () => ({
+      Schema: class Schema {},
+      Field: class Field {},
+      Utf8: class Utf8 {},
+      Int32: class Int32 {},
+      Int64: class Int64 {},
+      Float32: class Float32 {},
+      FixedSizeList: class FixedSizeList {},
+      Bool: class Bool {},
+    }));
+
+    vi.doMock('../src/lib/config.js', () => ({
+      getDBPath: () => ':memory:',
+      getConfigDir: () => tmpDir,
+      getDataDir: () => tmpDir,
+      getMeta: (key: string) => key === 'schema_version' ? '5' : null,
+      setMeta: () => {},
+      getToken: () => null,
+      saveToken: () => {},
+      clearToken: () => {},
+      getAuthFilePath: () => '',
+      getMetaFilePath: () => '',
+    }));
+
+    const createIndex = vi.fn().mockResolvedValue(undefined);
+    const listIndices = vi.fn().mockResolvedValue([
+      { name: 'name_idx', indexType: 'FTS', columns: ['name'] },
+      { name: 'full_name_idx', indexType: 'FTS', columns: ['full_name'] },
+      { name: 'description_idx', indexType: 'FTS', columns: ['description'] },
+      { name: 'topics_text_idx', indexType: 'FTS', columns: ['topics_text'] },
+      { name: 'language_idx', indexType: 'FTS', columns: ['language'] },
+    ]);
+    const searchChain = { select: vi.fn().mockReturnValue({ limit: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }) }) };
+    const table = {
+      listIndices,
+      createIndex,
+      search: vi.fn().mockReturnValue(searchChain),
+      countRows: vi.fn().mockResolvedValue(0),
+    };
+
+    vi.doMock('@lancedb/lancedb', () => ({
+      Index: { fts: () => ({ indexType: 'FTS' }) },
+      connect: vi.fn().mockResolvedValue({
+        tableNames: vi.fn().mockResolvedValue(['repos']),
+        openTable: vi.fn().mockResolvedValue(table),
+      }),
+    }));
+
+    const { searchFTS } = await import('../src/lib/storage.js');
+    await searchFTS('react', 10);
+
+    expect(listIndices).toHaveBeenCalledTimes(1);
+    expect(createIndex).not.toHaveBeenCalled();
+  });
+
   it('falls back to plain query filtering when FTS setup/search fails', async () => {
     vi.resetModules();
 
@@ -553,6 +637,7 @@ describe('storage: FTS index initialization', () => {
       createIndex,
       search,
       query: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         toArray: vi.fn().mockResolvedValue(rows),
       }),

@@ -22,6 +22,14 @@ function dedup(repos: Repo[]): Repo[] {
 /** Standard RRF constant from Cormack et al. */
 export const RRF_K = 60;
 
+/**
+ * Maximum squared L2 distance for vector candidates when sorting by a
+ * non-relevance field (stars/forks/starred/updated). For unit-normalized
+ * embeddings (d = 2 - 2*cos), 1.2 corresponds to cosine similarity >= 0.4,
+ * preventing unrelated high-star repos from dominating sorted query results.
+ */
+export const NON_RELEVANCE_MAX_VECTOR_DISTANCE = 1.2;
+
 export function reciprocalRankFusion(lists: Repo[][], k = RRF_K): Repo[] {
   const scores = new Map<string, number>();
   const repos = new Map<string, Repo>();
@@ -84,8 +92,12 @@ export async function hybridSearch(query: string, limit = 20, options: SearchOpt
     const { generateEmbedding } = await import('./embeddings.js');
     const vector = await generateEmbedding(trimmed);
     fetchCandidates = async (candidateLimit: number) => {
+      const vectorLimit = sort === 'relevance' ? candidateLimit : initialCandidateLimit;
+      const vectorFilters = sort === 'relevance'
+        ? options
+        : { ...options, maxDistance: NON_RELEVANCE_MAX_VECTOR_DISTANCE };
       const [vectorResults, ftsResults] = await Promise.all([
-        searchVector(vector, candidateLimit, options),
+        searchVector(vector, vectorLimit, vectorFilters),
         searchFTS(trimmed, candidateLimit, options),
       ]);
       if (sort === 'relevance') return reciprocalRankFusion([vectorResults, ftsResults]);

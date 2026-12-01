@@ -1,6 +1,6 @@
 import { ensureAuth } from './auth.js';
 import { createOctokit, fetchAllStars, fetchStarsSince } from '../lib/github.js';
-import { upsertRepos, getStats, deleteReposMissingFromFullNames, type RepoInput } from '../lib/storage.js';
+import { upsertRepos, getStats, deleteReposMissingFromFullNames, optimizeTable, type RepoInput } from '../lib/storage.js';
 import { getMeta, setMeta } from '../lib/config.js';
 import {
   EMBEDDING_MODEL,
@@ -66,6 +66,7 @@ export async function runSync(
     });
     progress.finish();
     if (repos.length === 0) {
+      setMeta('last_sync', new Date().toISOString());
       note('No new stars found.');
       return;
     }
@@ -77,10 +78,11 @@ export async function runSync(
     progress.finish();
   }
 
+  let written = 0;
   if (repos.length > 0) {
     const saving = new Spinner(`Saving ${repos.length} repos…`).start();
     try {
-      await upsertRepos(repos);
+      written = await upsertRepos(repos);
     } finally {
       saving.stop();
     }
@@ -91,6 +93,10 @@ export async function runSync(
   const removed = isIncremental
     ? 0
     : await deleteReposMissingFromFullNames(repos.map((repo) => repo.full_name));
+
+  if (written > 0 || removed > 0) {
+    await optimizeTable();
+  }
 
   setMeta('last_sync', new Date().toISOString());
 

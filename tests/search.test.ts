@@ -376,4 +376,47 @@ describe('hybridSearch: reciprocal rank fusion', () => {
       'c/fts-first',
     ]);
   });
+
+  it('bounds vector candidates with maxDistance when sorting by non-relevance', async () => {
+    const relevant = {
+      id: 1,
+      full_name: 'a/relevant',
+      name: 'relevant',
+      description: 'rust http server',
+      html_url: 'https://github.com/a/relevant',
+      homepage: '',
+      language: 'Rust',
+      topics: '[]',
+      stars_count: 50,
+      forks_count: 1,
+      starred_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const searchVector = vi.fn().mockResolvedValue([relevant]);
+    const searchFTS = vi.fn().mockResolvedValue([]);
+
+    vi.doMock('../src/lib/embeddings.js', () => ({
+      generateEmbedding: vi.fn().mockResolvedValue(new Array(1024).fill(0.1)),
+    }));
+    vi.doMock('../src/lib/storage.js', () => ({
+      listRepos: vi.fn(),
+      searchVector,
+      searchFTS,
+      countRepos: vi.fn().mockResolvedValue(500),
+      hasAnyEmbeddings: vi.fn().mockResolvedValue(true),
+      getTable: vi.fn().mockResolvedValue({
+        countRows: vi.fn().mockResolvedValue(500),
+      }),
+    }));
+
+    const { hybridSearch, NON_RELEVANCE_MAX_VECTOR_DISTANCE } = await import('../src/lib/search.js');
+    const results = await hybridSearch('rust http', 5, { sort: 'stars', order: 'desc' });
+
+    expect(searchVector).toHaveBeenCalledWith(
+      expect.any(Array),
+      50,
+      expect.objectContaining({ maxDistance: NON_RELEVANCE_MAX_VECTOR_DISTANCE }),
+    );
+    expect(results.map((repo) => repo.full_name)).toEqual(['a/relevant']);
+  });
 });

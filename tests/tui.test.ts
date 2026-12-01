@@ -53,6 +53,17 @@ describe('browse state', () => {
     expect(keywordFilter(repos, 'db nothing')).toEqual([]);
   });
 
+  it('supports inline lang: and topic: filters in keywordFilter', () => {
+    const tagged = [
+      makeRepo('a/rust-cli', { language: 'Rust', topics: '["cli","fast"]', description: 'Fast CLI tool' }),
+      makeRepo('b/go-cli', { language: 'Go', topics: '["cli"]', description: 'Go CLI tool' }),
+      makeRepo('c/rust-web', { language: 'Rust', topics: '["web"]', description: 'Rust web server' }),
+    ];
+    expect(keywordFilter(tagged, 'lang:rust').map((r) => r.full_name)).toEqual(['a/rust-cli', 'c/rust-web']);
+    expect(keywordFilter(tagged, 'topic:cli').map((r) => r.full_name)).toEqual(['a/rust-cli', 'b/go-cli']);
+    expect(keywordFilter(tagged, 'lang:rust topic:cli fast').map((r) => r.full_name)).toEqual(['a/rust-cli']);
+  });
+
   it('switches to relevance while searching and back when the query is cleared', () => {
     const searching = type(initialState(repos), 'db');
     expect(searching.query).toBe('db');

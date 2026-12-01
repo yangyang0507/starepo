@@ -73,6 +73,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(1),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 1 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),
@@ -110,6 +111,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(3),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 3 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),
@@ -158,6 +160,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(1),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 1 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),
@@ -192,6 +195,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(1),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 1 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),
@@ -230,6 +234,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(1),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 1 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),
@@ -269,6 +274,7 @@ describe('generateAndStoreEmbeddings', () => {
         countRows: vi.fn().mockResolvedValue(2),
       }),
       getStats: vi.fn().mockResolvedValue({ count: 2 }),
+      optimizeTable: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('../src/lib/config.js', () => ({
       getDataDir: vi.fn().mockReturnValue('/tmp/starepo-test'),

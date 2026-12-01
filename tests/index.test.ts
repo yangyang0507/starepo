@@ -46,13 +46,15 @@ describe('createProgram', () => {
     await parseUserArgs(deps, ['sync', '--incremental', '--no-embeddings']);
     await parseUserArgs(deps, ['embed', '--force']);
     await parseUserArgs(deps, ['info', 'user/repo']);
+    await parseUserArgs(deps, ['info', 'user/repo', '--json']);
     await parseUserArgs(deps, ['status', '--json']);
 
     expect(deps.runAuth).toHaveBeenCalledWith({ force: true });
     expect(deps.runSync).toHaveBeenCalledWith({ force: true, incremental: undefined, noEmbeddings: true });
     expect(deps.runSync).toHaveBeenCalledWith({ force: undefined, incremental: true, noEmbeddings: true });
     expect(deps.runEmbed).toHaveBeenCalledWith({ force: true });
-    expect(deps.runInfo).toHaveBeenCalledWith('user/repo');
+    expect(deps.runInfo).toHaveBeenNthCalledWith(1, 'user/repo', { json: undefined });
+    expect(deps.runInfo).toHaveBeenNthCalledWith(2, 'user/repo', { json: true });
     expect(deps.runStatus).toHaveBeenCalledWith({ json: true });
   });
 

@@ -96,7 +96,7 @@ export function suggestRepos(ref: string, repos: Repo[], max = 3): Repo[] {
     .slice(0, max);
 }
 
-export async function runInfo(input: string): Promise<void> {
+export async function runInfo(input: string, options: { json?: boolean } = {}): Promise<void> {
   const ref = normalizeRepoRef(input);
   let repo = await getRepoByName(ref);
 
@@ -112,6 +112,13 @@ export async function runInfo(input: string): Promise<void> {
         : 'If you starred it recently, run `starepo sync` first.';
       throw new Error(`Repository "${ref}" not found in your stars.\n${hint}`);
     }
+  }
+
+  if (options.json) {
+    const plain = { ...repo };
+    delete plain.vector;
+    console.log(JSON.stringify(plain, null, 2));
+    return;
   }
 
   console.log(formatRepoInfo(repo));

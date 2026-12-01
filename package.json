@@ -1,15 +1,20 @@
 {
   "name": "starepo",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Search your GitHub stars with semantic search",
   "type": "module",
   "bin": {
     "starepo": "./dist/index.js"
   },
   "main": "./dist/index.js",
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
     "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -17,14 +22,15 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "lint": "eslint src/ tests/",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run lint && npm run typecheck && npm run build && npm test"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/yangyang0507/starepo.git"
+    "url": "git+https://github.com/yangyang0507/starepo.git"
   },
   "bugs": {
     "url": "https://github.com/yangyang0507/starepo/issues"

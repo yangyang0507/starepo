@@ -24,7 +24,10 @@ function starredItem(overrides: Record<string, unknown> = {}) {
 function mockOctokit(pages: unknown[][], links: string[] = []): Octokit {
   return {
     activity: {
-      listReposStarredByAuthenticatedUser: () => undefined,
+      listReposStarredByAuthenticatedUser: vi.fn(async (params?: { page?: number }) => {
+        const idx = (params?.page ?? 1) - 1;
+        return { data: pages[idx] ?? [], headers: { link: links[idx] } };
+      }),
     },
     paginate: {
       iterator: async function* () {

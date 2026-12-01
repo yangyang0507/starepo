@@ -2,21 +2,21 @@
 import { Command, Option } from 'commander';
 import { realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
-import { runAuth, runLogout } from './commands/auth.js';
-import { runSync } from './commands/sync.js';
-import { runSearch } from './commands/search.js';
-import { runList, runInfo } from './commands/list.js';
-import { runEmbed } from './commands/embed.js';
-import { runStatus } from './commands/status.js';
-import { runBrowse } from './commands/browse.js';
-import { getStats } from './lib/storage.js';
-import { parseListOptions } from './lib/sort.js';
+import type { runAuth, runLogout } from './commands/auth.js';
+import type { runSync } from './commands/sync.js';
+import type { runSearch } from './commands/search.js';
+import type { runList, runInfo } from './commands/list.js';
+import type { runEmbed } from './commands/embed.js';
+import type { runStatus } from './commands/status.js';
+import type { runBrowse } from './commands/browse.js';
+import type { getStats } from './lib/storage.js';
+import type { ParsedListOptions, RawListOptions } from './lib/sort.js';
 import { style } from './lib/term.js';
 import { VERSION } from './lib/version.js';
 
 export interface CliDeps {
   runAuth: typeof runAuth;
-  runLogout: typeof runLogout;
+  runLogout: (...args: Parameters<typeof runLogout>) => void | Promise<void>;
   runSync: typeof runSync;
   runSearch: typeof runSearch;
   runList: typeof runList;
@@ -25,7 +25,7 @@ export interface CliDeps {
   runStatus: typeof runStatus;
   runBrowse: typeof runBrowse;
   getStats: typeof getStats;
-  parseListOptions: typeof parseListOptions;
+  parseListOptions: (opts: RawListOptions) => ParsedListOptions | Promise<ParsedListOptions>;
   version: string;
   /** A person at a terminal (stdin and stdout are TTYs), as opposed to a script or agent. */
   interactive: boolean;
@@ -34,17 +34,17 @@ export interface CliDeps {
 }
 
 const defaultDeps: CliDeps = {
-  runAuth,
-  runLogout,
-  runSync,
-  runSearch,
-  runList,
-  runInfo,
-  runEmbed,
-  runStatus,
-  runBrowse,
-  getStats,
-  parseListOptions,
+  runAuth: async (...args) => (await import('./commands/auth.js')).runAuth(...args),
+  runLogout: async () => (await import('./commands/auth.js')).runLogout(),
+  runSync: async (...args) => (await import('./commands/sync.js')).runSync(...args),
+  runSearch: async (...args) => (await import('./commands/search.js')).runSearch(...args),
+  runList: async (...args) => (await import('./commands/list.js')).runList(...args),
+  runInfo: async (...args) => (await import('./commands/list.js')).runInfo(...args),
+  runEmbed: async (...args) => (await import('./commands/embed.js')).runEmbed(...args),
+  runStatus: async (...args) => (await import('./commands/status.js')).runStatus(...args),
+  runBrowse: async (...args) => (await import('./commands/browse.js')).runBrowse(...args),
+  getStats: async (...args) => (await import('./lib/storage.js')).getStats(...args),
+  parseListOptions: async (opts) => (await import('./lib/sort.js')).parseListOptions(opts),
   version: VERSION,
   interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
   error: (message?: string) => console.error(message),
@@ -85,7 +85,7 @@ export function createProgram(deps: CliDeps = defaultDeps): Command {
     .addOption(new Option('--logout', 'Remove the stored GitHub token').conflicts('force'))
     .action(action(async (opts) => {
       if (opts.logout) {
-        deps.runLogout();
+        await deps.runLogout();
         return;
       }
       await deps.runAuth({ force: opts.force });
@@ -140,7 +140,7 @@ export function createProgram(deps: CliDeps = defaultDeps): Command {
       if (count === 0) {
         throw new Error('No local data found. Run `starepo sync` first.');
       }
-      const parsed = deps.parseListOptions(opts);
+      const parsed = await deps.parseListOptions(opts);
       await deps.runSearch(query, {
         query: opts.query,
         ...parsed,
@@ -166,7 +166,7 @@ export function createProgram(deps: CliDeps = defaultDeps): Command {
     .option('--oneline', 'Print each result on one line')
     .option('--no-pager', 'Do not page long output through $PAGER')
     .action(action(async (opts) => {
-      const parsed = deps.parseListOptions(opts);
+      const parsed = await deps.parseListOptions(opts);
       await deps.runList({
         query: opts.query,
         ...parsed,
@@ -178,8 +178,9 @@ export function createProgram(deps: CliDeps = defaultDeps): Command {
   program
     .command('info <owner/repo>')
     .description('Show detailed info about a starred repository')
-    .action(action(async (fullName: string) => {
-      await deps.runInfo(fullName);
+    .option('--json', 'Output as JSON')
+    .action(action(async (fullName: string, opts) => {
+      await deps.runInfo(fullName, { json: opts.json });
     }));
 
   program

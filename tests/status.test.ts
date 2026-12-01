@@ -70,6 +70,8 @@ describe('collectStatus', () => {
     const report = await collectStatus();
 
     expect(report.stars).toBe(12);
+    expect(report.database.sizeBytes).toBeGreaterThan(0);
+    expect(report.modelCache.cached).toBe(false);
     expect(report.lastSync).toBe('2026-02-01T00:00:00.000Z');
     expect(report.embeddings).toMatchObject({
       embedded: 10,
